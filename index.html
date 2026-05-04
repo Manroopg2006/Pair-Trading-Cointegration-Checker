@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title>ConvergeTrade</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #0a0a0a; color: #e0e0e0; font-family: monospace; padding: 2rem; }
+    h1 { font-size: 1.5rem; color: #fff; margin-bottom: 0.25rem; }
+    p.sub { color: #666; font-size: 0.8rem; margin-bottom: 2rem; }
+    .controls { display: flex; gap: 1rem; margin-bottom: 2rem; flex-wrap: wrap; align-items: center; }
+    input { background: #1a1a1a; border: 1px solid #333; color: #fff; padding: 8px 12px; border-radius: 4px; font-family: monospace; width: 100px; }
+    button { background: #2563eb; color: #fff; border: none; padding: 9px 20px; border-radius: 4px; cursor: pointer; font-family: monospace; }
+    button:hover { background: #1d4ed8; }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; margin-bottom: 2rem; }
+    .stat { background: #111; border: 1px solid #222; border-radius: 8px; padding: 1rem; }
+    .stat-label { font-size: 0.7rem; color: #666; text-transform: uppercase; margin-bottom: 4px; }
+    .stat-value { font-size: 1.4rem; font-weight: bold; }
+    .green { color: #22c55e; }
+    .red { color: #ef4444; }
+    .yellow { color: #eab308; }
+    .chart-wrap { background: #111; border: 1px solid #222; border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; }
+    .chart-title { font-size: 0.75rem; color: #888; text-transform: uppercase; margin-bottom: 1rem; }
+    .loading { color: #666; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <h1>ConvergeTrade</h1>
+  <p class="sub">Pair relationship analyzer</p>
+
+  <div class="controls">
+    <input id="t1" value="KO" placeholder="Ticker 1" />
+    <input id="t2" value="PEP" placeholder="Ticker 2" />
+    <input id="start" value="2022-01-01" placeholder="Start date" style="width:130px" />
+    <button onclick="analyze()">Analyze ↗</button>
+    <span class="loading" id="loading"></span>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="chart-wrap">
+    <div class="chart-title">Price series</div>
+    <canvas id="priceChart" height="80"></canvas>
+  </div>
+
+  <div class="chart-wrap">
+    <div class="chart-title">Spread</div>
+    <canvas id="spreadChart" height="60"></canvas>
+  </div>
+
+  <div class="chart-wrap">
+    <div class="chart-title">Z-score</div>
+    <canvas id="zscoreChart" height="60"></canvas>
+  </div>
+
+  <div class="chart-wrap">
+    <div class="chart-title">Rolling cointegration p-value (180-day window)</div>
+    <canvas id="pvalChart" height="60"></canvas>
+  </div>
+
+  <script>
+    let charts = {};
+
+    function destroyCharts() {
+      Object.values(charts).forEach(c => c.destroy());
+      charts = {};
+    }
+
+    function makeChart(id, labels, datasets, extraOptions = {}) {
+      const ctx = document.getElementById(id).getContext("2d");
+      charts[id] = new Chart(ctx, {
+        type: "line",
+        data: { labels, datasets },
+        options: {
+          animation: false,
+          plugins: { legend: { labels: { color: "#888", font: { family: "monospace", size: 11 } } } },
+          scales: {
+            x: { ticks: { color: "#444", maxTicksLimit: 12, font: { family: "monospace", size: 10 } }, grid: { color: "#1a1a1a" } },
+            y: { ticks: { color: "#666", font: { family: "monospace", size: 10 } }, grid: { color: "#1a1a1a" } }
+          },
+          ...extraOptions
+        }
+      });
+    }
+
+    async function analyze() {
+      const t1 = document.getElementById("t1").value.toUpperCase();
+      const t2 = document.getElementById("t2").value.toUpperCase();
+      const start = document.getElementById("start").value;
+      document.getElementById("loading").textContent = "Fetching data...";
+
+      try {
+        const res = await fetch(`http://localhost:8000/analyze?ticker1=${t1}&ticker2=${t2}&start=${start}`);
+        const d = await res.json();
+        document.getElementById("loading").textContent = "";
+        destroyCharts();
+        renderStats(d, t1, t2);
+        renderCharts(d, t1, t2);
+      } catch (e) {
+        document.getElementById("loading").textContent = "Error — is the API running?";
+      }
+    }
+
+    function renderStats(d, t1, t2) {
+      const lastZ = d.zscore.filter(v => v !== null).at(-1);
+      const lastPval = d.rolling_pvalues.at(-1);
+      const cointegrated = d.cointegrated;
+
+      document.getElementById("stats").innerHTML = `
+        <div class="stat">
+          <div class="stat-label">Cointegration</div>
+          <div class="stat-value ${cointegrated ? "green" : "red"}">${cointegrated ? "Active" : "Broken"}</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Overall p-value</div>
+          <div class="stat-value ${d.overall_pvalue < 0.05 ? "green" : "red"}">${d.overall_pvalue}</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Current z-score</div>
+          <div class="stat-value ${Math.abs(lastZ) > 2 ? "yellow" : "green"}">${lastZ?.toFixed(2)}</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Rolling p-value</div>
+          <div class="stat-value ${lastPval < 0.05 ? "green" : "red"}">${lastPval}</div>
+        </div>
+        <div class="stat">
+          <div class="stat-label">Hedge ratio</div>
+          <div class="stat-value">${d.hedge_ratio}</div>
+        </div>
+      `;
+    }
+
+    function renderCharts(d, t1, t2) {
+      makeChart("priceChart", d.dates, [
+        { label: t1, data: d.ticker1_prices, borderColor: "#3b82f6", pointRadius: 0, borderWidth: 1.5 },
+        { label: t2, data: d.ticker2_prices, borderColor: "#f97316", pointRadius: 0, borderWidth: 1.5 }
+      ]);
+
+      makeChart("spreadChart", d.dates, [
+        { label: "Spread", data: d.spread, borderColor: "#a78bfa", pointRadius: 0, borderWidth: 1.5 }
+      ]);
+
+      makeChart("zscoreChart", d.dates, [
+        { label: "Z-score", data: d.zscore, borderColor: "#22c55e", pointRadius: 0, borderWidth: 1.5 }
+      ], {
+        plugins: {
+          legend: { labels: { color: "#888", font: { family: "monospace", size: 11 } } },
+          annotation: {}
+        }
+      });
+
+      makeChart("pvalChart", d.rolling_dates, [
+        { label: "p-value", data: d.rolling_pvalues, borderColor: "#f59e0b", pointRadius: 0, borderWidth: 1.5 }
+      ]);
+    }
+
+    analyze();
+  </script>
+</body>
+</html>
